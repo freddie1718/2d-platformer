@@ -1,0 +1,380 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>2D Platformer – HTML5 Canvas</title>
+<style>
+:root {
+--bg: #0f1226;
+--ink: #e8ecf1;
+--accent: #7dd3fc;
+--accent2: #a78bfa;
+--danger: #fca5a5;
+--ok: #86efac;
+}
+html, body {
+height: 100%;
+margin: 0;
+background: radial-gradient(1200px 600px at 30% 10%, #1a1f4a 0%, #0f1226 60%, #0b0d1a 100%);
+color: var(--ink);
+font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial;
+overflow: hidden;
+}
+#wrap { position: fixed; inset: 0; display: grid; grid-template-rows: auto 1fr auto; }
+header, footer { padding: .5rem 1rem; backdrop-filter: blur(6px); background: #0f1226a6; border-bottom: 1px solid #20264f; }
+header { display: flex; align-items: center; gap: 1rem; }
+header h1 { font-size: 1rem; font-weight: 700; letter-spacing: .06em; margin: 0; opacity: .9; }
+#hud { display: flex; gap: 1rem; font-variant-numeric: tabular-nums; margin-left: auto; }
+#game { width: 100vw; height: 100%; display: block; }
+.pill { padding: .15rem .5rem; border-radius: 999px; background: #161a39; border: 1px solid #23285a; }
+.link { color: var(--accent); text-decoration: none; }
+footer { border-top: 1px solid #20264f; border-bottom: 0; display: flex; justify-content: space-between; gap: .5rem; }
+#help { opacity: .9; font-size: .9rem; }
+#buttons { display:none; position: fixed; bottom: 80px; left: 0; right: 0; padding: 0 .75rem; justify-content: space-between; pointer-events: none; }
+.btn { pointer-events: auto; user-select:none; width: 70px; height: 70px; border-radius: 50%; background: #171a3b99; border: 1px solid #2a2f6a; backdrop-filter: blur(6px); display: grid; place-items:center; font-weight: 700; }
+.btn:active { transform: scale(.96); }
+@media (max-width: 900px) {
+#buttons { display:flex; }
+#help { display:none; }
+}
+</style>
+</head>
+<body>
+<div id="wrap">
+<header>
+<h1>2D Platformer</h1>
+<span class="pill" id="status">Ready</span>
+<div id="hud">
+<span class="pill">Score: <b id="score">0</b></span>
+<span class="pill">Lives: <b id="lives">3</b></span>
+<span class="pill">Time: <b id="time">0.0</b>s</span>
+</div>
+</header>
+
+<canvas id="game"></canvas>
+
+<footer>
+<div id="help">
+Controls: <b>←/→</b> or <b>A/D</b> to move, <b>Space/W/↑</b> to jump, <b>P</b> pause, <b>R</b> reset. Reach the flag!
+</div>
+<div>
+<span class="pill">FPS: <b id="fps">0</b></span>
+</div>
+</footer>
+</div>
+
+<!-- Touch controls -->
+<div id="buttons">
+<div style="display:flex; gap:.5rem;">
+<button class="btn" id="left">⟵</button>
+<button class="btn" id="right">⟶</button>
+</div>
+<div style="display:flex; gap:.5rem;">
+<button class="btn" id="jump">⤴</button>
+<button class="btn" id="pause">⏸</button>
+</div>
+</div>
+
+<script>
+// ===== Utility =====
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const rnd = (a,b)=>Math.random()*(b-a)+a;
+
+// ===== Canvas setup =====
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+function resize(){
+canvas.width = innerWidth; canvas.height = innerHeight - 72; // minus header
+}
+addEventListener('resize', resize); resize();
+
+// ===== Game constants =====
+const GRAVITY = 2000; // px/s^2
+const MOVE_SPEED = 380; // px/s
+const JUMP_VELOCITY = 800; // px/s
+const FRICTION = 0.82;
+
+const WORLD = { w: 4200, h: 1200 };
+
+// ===== Input =====
+const keys = new Set();
+addEventListener('keydown', e=>{ keys.add(e.key.toLowerCase()); if(['ArrowUp',' '].includes(e.key)) e.preventDefault();});
+addEventListener('keyup', e=> keys.delete(e.key.toLowerCase()));
+
+// Touch controls
+const btnL = document.getElementById('left');
+const btnR = document.getElementById('right');
+const btnJ = document.getElementById('jump');
+const btnP = document.getElementById('pause');
+function hold(btn, key){
+let down=false; const downEv=()=>{down=true; keys.add(key)}; const upEv=()=>{down=false; keys.delete(key)};
+btn.addEventListener('pointerdown', downEv); btn.addEventListener('pointerup', upEv);
+btn.addEventListener('pointerleave', upEv); btn.addEventListener('pointercancel', upEv);
+}
+hold(btnL,'arrowleft'); hold(btnR,'arrowright');
+btnJ.addEventListener('pointerdown', ()=> jumpRequest=true);
+btnP.addEventListener('pointerdown', ()=> togglePause());
+
+// ===== World data =====
+const platforms = [];
+function addPlatform(x,y,w,h){ platforms.push({x,y,w,h}); }
+
+// ground and some platforms
+addPlatform(0, WORLD.h-60, WORLD.w, 80); // ground
+// scenic platforms
+for(let i=0;i<20;i++){
+const x = i*200 + rnd(40, 120);
+const y = rnd(WORLD.h-380, WORLD.h-180);
+addPlatform(x, y, rnd(80,180), 24);
+}
+// a few tall pillars and ledges
+addPlatform(600, WORLD.h-200, 120, 24);
+addPlatform(780, WORLD.h-320, 120, 24);
+addPlatform(1400, WORLD.h-280, 140, 24);
+addPlatform(1600, WORLD.h-420, 200, 24);
+addPlatform(2100, WORLD.h-260, 160, 24);
+addPlatform(2500, WORLD.h-360, 180, 24);
+addPlatform(3000, WORLD.h-500, 220, 24);
+addPlatform(3400, WORLD.h-360, 180, 24);
+addPlatform(3800, WORLD.h-280, 180, 24);
+
+// coins
+const coins = [];
+function addCoin(x,y){ coins.push({x,y,r:10, taken:false}); }
+for (let i=200;i<4000;i+=180) addCoin(i, WORLD.h-100-rnd(0,260));
+
+// enemies
+const enemies = [];
+function addEnemy(x,y,minX,maxX){ enemies.push({x,y,w:32,h:40, vx:120, dir:1, minX, maxX}); }
+addEnemy(900, WORLD.h-100, 800, 1100);
+addEnemy(1650, WORLD.h-450, 1600, 1850);
+addEnemy(2650, WORLD.h-390, 2500, 2850);
+addEnemy(3450, WORLD.h-390, 3300, 3600);
+
+// goal flag
+const goal = { x: WORLD.w - 120, y: WORLD.h - 60, w: 20, h: 120 };
+
+// ===== Player =====
+const player = { x: 120, y: WORLD.h-200, w: 32, h: 48, vx: 0, vy: 0, onGround: false, canJump: 1, lives: 3, score: 0 };
+
+// camera
+const camera = { x: 0, y: 0 };
+
+// UI elements
+const elScore = document.getElementById('score');
+const elLives = document.getElementById('lives');
+const elTime = document.getElementById('time');
+const elFPS = document.getElementById('fps');
+const elStatus= document.getElementById('status');
+
+// ===== Mechanics =====
+let jumpRequest = false;
+function wantLeft(){ return keys.has('arrowleft') || keys.has('a'); }
+function wantRight(){ return keys.has('arrowright') || keys.has('d'); }
+function wantJump(){ return jumpRequest || keys.has(' ') || keys.has('w') || keys.has('arrowup'); }
+
+addEventListener('keydown', e=>{
+if(e.key.toLowerCase()==='p') togglePause();
+if(e.key.toLowerCase()==='r') reset();
+if([' ','w','arrowup'].includes(e.key.toLowerCase())) jumpRequest=true;
+});
+
+function reset(){
+player.x = 120; player.y = WORLD.h-200; player.vx=0; player.vy=0; player.lives=3; player.score=0; player.canJump=1; timer=0; won=false; lost=false; coins.forEach(c=>c.taken=false); elStatus.textContent='Ready';
+}
+
+let paused=false; function togglePause(){ paused=!paused; elStatus.textContent = paused? 'Paused' : 'Playing'; }
+
+function rectsOverlap(a,b){ return a.x < b.x+b.w && a.x+a.w > b.x && a.y < b.y+b.h && a.y+a.h > b.y; }
+
+function collideWithPlatforms(r){
+// sweep along X then Y
+// X
+r.x += r.vx * dt;
+for(const p of platforms){
+if(rectsOverlap(r,{x:p.x,y:p.y,w:p.w,h:p.h})){
+if(r.vx>0) r.x = p.x - r.w; else if(r.vx<0) r.x = p.x + p.w;
+r.vx = 0;
+}
+}
+// Y
+r.vy += GRAVITY * dt;
+r.y += r.vy * dt;
+r.onGround=false;
+for(const p of platforms){
+if(rectsOverlap(r,{x:p.x,y:p.y,w:p.w,h:p.h})){
+if(r.vy>0){ r.y = p.y - r.h; r.onGround = true; r.canJump = 1; }
+else if(r.vy<0){ r.y = p.y + p.h; }
+r.vy = 0;
+}
+}
+// bounds
+if(r.x<0){ r.x=0; r.vx=0; }
+if(r.x+r.w>WORLD.w){ r.x=WORLD.w-r.w; r.vx=0; }
+if(r.y+r.h>WORLD.h){ r.y=WORLD.h-r.h; r.vy=0; r.onGround=true; r.canJump=1; }
+}
+
+function updatePlayer(){
+const accel = (wantRight()?1:0) - (wantLeft()?1:0);
+player.vx += accel * MOVE_SPEED * 4 * dt; // faster response
+player.vx *= player.onGround ? FRICTION : 0.98;
+player.vx = clamp(player.vx, -MOVE_SPEED, MOVE_SPEED);
+
+if(wantJump() && (player.onGround || player.canJump>0)){
+player.vy = -JUMP_VELOCITY; player.onGround=false; player.canJump = player.onGround?1:player.canJump-1; jumpRequest=false;
+}
+collideWithPlatforms(player);
+
+// coins
+for(const c of coins){
+if(!c.taken){
+const dx = (player.x+player.w/2)-c.x; const dy=(player.y+player.h/2)-c.y; const d = Math.hypot(dx,dy);
+if(d < player.w*0.6){ c.taken=true; player.score+=10; flash('#86efac'); }
+}
+}
+
+// enemies
+for(const e of enemies){
+e.x += e.dir * e.vx * dt;
+if(e.x < e.minX) { e.x = e.minX; e.dir = 1; }
+if(e.x + e.w > e.maxX) { e.x = e.maxX - e.w; e.dir = -1; }
+const onTop = (player.vy>0) && (player.y + player.h <= e.y + 12);
+if(rectsOverlap(player,e)){
+if(onTop){ // stomp
+player.vy = -JUMP_VELOCITY*0.7; e.x = -9999; e.minX = -9999; e.maxX=-9999; player.score += 25; flash('#fde68a');
+} else {
+hurt();
+}
+}
+}
+
+// goal
+if(rectsOverlap(player, goal)) { won = true; elStatus.textContent = 'You win!'; }
+
+// camera follows
+const marginX = canvas.width*0.35; // smooth-follow box
+const targetX = clamp(player.x - marginX, 0, WORLD.w - canvas.width);
+camera.x += (targetX - camera.x) * Math.min(1, 6*dt);
+camera.y = clamp(player.y - canvas.height*0.6, 0, Math.max(0, WORLD.h - canvas.height));
+}
+
+function hurt(){
+if(invuln>0) return; invuln = 1.0; flash('#fca5a5'); player.lives--; elLives.textContent = player.lives;
+if(player.lives < 0){ lost = true; elStatus.textContent='Game Over'; }
+player.x -= 40 * Math.sign(player.vx||1); player.vy = -JUMP_VELOCITY*0.6;
+}
+
+let flashColor=null, flashT=0; function flash(c){ flashColor=c; flashT=0.3; }
+
+// ===== Rendering =====
+function draw(){
+// parallax background
+const skyGrad = ctx.createLinearGradient(0,0,0,canvas.height);
+skyGrad.addColorStop(0,'#0b0f27'); skyGrad.addColorStop(1,'#0a0c18');
+ctx.fillStyle = skyGrad; ctx.fillRect(0,0,canvas.width,canvas.height);
+
+// Stars
+ctx.save();
+ctx.globalAlpha = 0.35;
+for(let i=0;i<120;i++){
+const sx = (i*200 % WORLD.w) - camera.x*0.3; const sy = (i*90 % WORLD.h) - camera.y*0.2;
+const x = (sx%canvas.width+canvas.width)%canvas.width; const y = (sy%canvas.height+canvas.height)%canvas.height;
+ctx.fillStyle = '#a7f3d0'; ctx.fillRect(x, y, 2, 2);
+}
+ctx.restore();
+
+ctx.save();
+ctx.translate(-Math.floor(camera.x), -Math.floor(camera.y));
+
+// platforms
+for(const p of platforms){
+ctx.fillStyle = '#1f2958';
+ctx.fillRect(p.x, p.y, p.w, p.h);
+ctx.fillStyle = '#2b3675';
+ctx.fillRect(p.x, p.y, p.w, 8);
+}
+
+// coins
+for(const c of coins){
+if(c.taken) continue;
+ctx.beginPath(); ctx.arc(c.x, c.y, c.r, 0, Math.PI*2);
+ctx.fillStyle = '#fde047'; ctx.fill();
+ctx.lineWidth = 3; ctx.strokeStyle = '#f59e0b'; ctx.stroke();
+}
+
+// enemies
+for(const e of enemies){
+if(e.x<-1000) continue;
+ctx.fillStyle = '#ef4444';
+ctx.fillRect(e.x, e.y, e.w, e.h);
+ctx.fillStyle = '#111827';
+ctx.fillRect(e.x+6, e.y+10, 8, 8);
+ctx.fillRect(e.x+e.w-14, e.y+10, 8, 8);
+}
+
+// goal flag
+ctx.fillStyle = '#93c5fd';
+ctx.fillRect(goal.x, goal.y-goal.h, goal.w, goal.h);
+ctx.beginPath(); ctx.moveTo(goal.x+goal.w, goal.y-goal.h);
+ctx.lineTo(goal.x+goal.w+40, goal.y-goal.h+20);
+ctx.lineTo(goal.x+goal.w, goal.y-goal.h+40);
+ctx.closePath(); ctx.fillStyle = '#60a5fa'; ctx.fill();
+
+// player
+ctx.save();
+const blink = invuln>0 && Math.floor(perf*20)%2===0; if(blink) ctx.globalAlpha = 0.5;
+ctx.fillStyle = '#7dd3fc';
+ctx.fillRect(player.x, player.y, player.w, player.h);
+ctx.fillStyle = '#0b1025';
+ctx.fillRect(player.x+6, player.y+10, 8, 8);
+ctx.fillRect(player.x+player.w-14, player.y+10, 8, 8);
+ctx.restore();
+
+ctx.restore();
+
+// flash overlay
+if(flashT>0){ ctx.save(); ctx.globalAlpha = Math.max(0, flashT*0.7); ctx.fillStyle = flashColor||'#fff'; ctx.fillRect(0,0,canvas.width,canvas.height); ctx.restore(); }
+
+// win/lose banner
+if(won || lost || paused){
+ctx.save();
+ctx.fillStyle = '#0b0f27cc'; ctx.fillRect(canvas.width*0.5-220, 40, 440, 120);
+ctx.strokeStyle = '#2b3675'; ctx.strokeRect(canvas.width*0.5-220, 40, 440, 120);
+ctx.fillStyle = '#e5e7eb'; ctx.font = '700 28px ui-sans-serif, system-ui';
+ctx.textAlign = 'center';
+ctx.fillText(paused? 'Paused' : (won? '🎉 You Win!':'💀 Game Over'), canvas.width*0.5, 95);
+ctx.font = '500 14px ui-sans-serif, system-ui';
+ctx.fillText('Press R to restart', canvas.width*0.5, 125);
+ctx.restore();
+}
+}
+
+// ===== Game loop =====
+let last = performance.now();
+let dt = 0, perf = 0, frames=0, fps=0, timer=0, won=false, lost=false, invuln=0;
+
+function step(ts){
+const raw = (ts - last) / 1000; last = ts; dt = Math.min(1/30, raw);
+if(!paused && !won && !lost){
+updatePlayer();
+timer += dt; elTime.textContent = timer.toFixed(1);
+if(invuln>0) invuln = Math.max(0, invuln - dt);
+}
+draw();
+
+// FPS measure
+perf = ts/1000; frames++; if(frames%10===0){ fps = Math.round(10/(raw||1)); document.getElementById('fps').textContent = fps; }
+
+// HUD
+elScore.textContent = player.score;
+
+requestAnimationFrame(step);
+}
+
+reset();
+elStatus.textContent='Playing';
+requestAnimationFrame(step);
+</script>
+</body>
+</html>
